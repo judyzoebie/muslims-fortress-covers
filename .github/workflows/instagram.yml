@@ -1,0 +1,55 @@
+# Posts the Instagram Reels in publish/instagram.json (tools/ig_post.py). This repo is public, so Actions minutes are free.
+# Starts every day at 19:07 GST (and by hand / by the 19:10 GST scheduled task); posts what is due in the next 3 hours at its
+# time (20:00 and 22:00 GST), then saves the results to the queue. Secrets: IGUSERID, IGACCESSTOKEN.
+name: Instagram publish
+on:
+  schedule:
+    - cron: '7 15 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: instagram
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      IG_USER_ID: ${{ secrets.IGUSERID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IGACCESSTOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          sparse-checkout: |
+            tools
+            captions
+            publish
+      - run: pip install -q requests
+      - name: Instagram login check (reads the account name only)
+        run: python3 tools/ig_post.py --check
+      - name: Post what is due
+        run: python3 tools/ig_post.py
+      - name: Save the results to the queue
+        if: always()
+        run: |
+          git config user.name "instagram-publish bot"
+          git config user.email "actions@users.noreply.github.com"
+          cp publish/instagram.json "$RUNNER_TEMP/ig.json"
+          for i in 1 2 3 4 5; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            python3 - "$RUNNER_TEMP/ig.json" <<'PY'
+          import json, sys
+          mine = {it['id']: it for it in json.load(open(sys.argv[1]))['items'] if it.get('status') in ('published', 'failed')}
+          q = json.load(open('publish/instagram.json'))
+          q['items'] = [mine.get(it['id'], it) if it.get('status') == 'ready' else it for it in q['items']]
+          json.dump(q, open('publish/instagram.json', 'w'), ensure_ascii=False, indent=1); open('publish/instagram.json', 'a').write('\n')
+          PY
+            git add publish/instagram.json
+            git diff --cached --quiet && exit 0
+            git commit -q -m "Instagram publish: results"
+            git push -q origin HEAD:main && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
